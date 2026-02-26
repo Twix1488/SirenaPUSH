@@ -1,0 +1,17 @@
+{
+  "telegram_token": "8526989089:AAE3_manKVunBLbi5POq1HTHJhY_a5PEJ3k",
+  "pushover_token": "REPLACE_ME_pushover_app_token",
+  "recipients": [
+    {
+      "name": "Получатель 1",
+      "user_key": "REPLACE_ME_user_key_1"
+    },
+    {
+      "name": "Получатель 2",
+      "user_key": "REPLACE_ME_user_key_2"
+    }
+  ],
+  "whitelist": [
+    0
+  ]
+}
