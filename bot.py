@@ -179,11 +179,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             return
 
         context.user_data["waiting_msg"] = True
-        names_list = ", ".join(sorted(selected))
-        # Убираем клавиатуру
-        await query.edit_message_text(
-            f"📨 Получатели: {names_list}\n\nВведите текст сообщения:"
-        )
+        # Оставляем клавиатуру нетронутой, просто показываем всплывашку
+        await query.answer("Введите текст сообщения ⬇️", show_alert=False)
 
 
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
