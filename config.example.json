@@ -1,0 +1,17 @@
+{
+  "telegram_token": "REPLACE_ME_telegram_bot_token",
+  "pushover_token": "REPLACE_ME_pushover_app_token",
+  "recipients": [
+    {
+      "name": "Name1",
+      "user_key": "REPLACE_ME_pushover_user_key"
+    },
+    {
+      "name": "Name2",
+      "user_key": "REPLACE_ME_pushover_user_key"
+    }
+  ],
+  "whitelist": [
+    123456789
+  ]
+}
