@@ -212,7 +212,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 lines.append(f"• {name} — ❌ ошибка: {detail}")
             logger.info("Pushover → %s: ok=%s detail=%s", name, ok, detail)
 
-        context.user_data.clear()
         await query.message.reply_text("\n".join(lines))
 
 
