@@ -91,13 +91,14 @@ def build_keyboard(selected: set[str]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
-async def send_pushover(token: str, user_key: str, message: str, title: str = "Telegram Bot") -> tuple[bool, str]:
+async def send_pushover(token: str, user_key: str, message: str, title: str = "Telegram Bot", sound: str = "default") -> tuple[bool, str]:
     """Отправляет одно Pushover-уведомление. Возвращает (успех, детали)."""
     payload = {
         "token": token,
         "user": user_key,
         "message": message,
         "title": title,
+        "sound": sound,
     }
     try:
         async with httpx.AsyncClient(timeout=10) as client:
@@ -178,9 +179,41 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await query.answer("Выберите хотя бы одного получателя.", show_alert=True)
             return
 
-        context.user_data["waiting_msg"] = True
-        # Оставляем клавиатуру нетронутой, просто показываем всплывашку
-        await query.answer("Введите текст сообщения ⬇️", show_alert=False)
+        await query.answer("🚨 Отправляю...", show_alert=False)
+
+        recipients_map = {r["name"]: r for r in RECIPIENTS}
+        lines = ["📬 Результат отправки:"]
+
+        for name in sorted(selected):
+            r = recipients_map.get(name)
+            if r is None:
+                lines.append(f"• {name} — ❌ получатель не найден в конфиге")
+                continue
+
+            user_key = r.get("user_key", "")
+            if user_key.startswith("REPLACE_ME"):
+                lines.append(f"• {name} — ⚠️ user_key не заполнен, пропущено")
+                continue
+
+            if PUSHOVER_TOKEN.startswith("REPLACE_ME"):
+                lines.append(f"• {name} — ⚠️ pushover_token не заполнен, пропущено")
+                continue
+
+            ok, detail = await send_pushover(
+                token=PUSHOVER_TOKEN,
+                user_key=user_key,
+                message="СРОЧНО К ПК!",
+                title="🚨 СРОЧНО",
+                sound="siren",
+            )
+            if ok:
+                lines.append(f"• {name} — ✅ доставлено")
+            else:
+                lines.append(f"• {name} — ❌ ошибка: {detail}")
+            logger.info("Pushover → %s: ok=%s detail=%s", name, ok, detail)
+
+        context.user_data.clear()
+        await query.message.reply_text("\n".join(lines))
 
 
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
