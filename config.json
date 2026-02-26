@@ -5,26 +5,30 @@
     {
       "name": "Andrii",
       "user_key": "REPLACE_ME_andrii_pushover_user_key",
-      "_note": "⚠️ Pushover user_key для Andrii не предоставлен — заполни вручную"
+      "_telegram_id": 690244709,
+      "_note": "⚠️ Pushover user_key не предоставлен — заполни вручную"
     },
     {
       "name": "Jack",
       "user_key": "REPLACE_ME_jack_pushover_user_key",
-      "_note": "⚠️ Pushover user_key для Jack не предоставлен — заполни вручную"
+      "_telegram_id": 470735805,
+      "_note": "⚠️ Pushover user_key не предоставлен — заполни вручную"
     },
     {
       "name": "Zhenya",
-      "user_key": "u4x4c23yzvuhjo8g8gnnitdpvbc3cn"
+      "user_key": "u4x4c23yzvuhjo8g8gnnitdpvbc3cn",
+      "_telegram_id": 553210241
     },
     {
       "name": "Sashko",
       "user_key": "u8owzxsqf8b25f126acwzi4oe1zrja",
-      "_note": "⚠️ Telegram ID совпадает с Zhenya (983329831) — возможно опечатка, уточни"
+      "_telegram_id": 983329831
     }
   ],
   "whitelist": [
     690244709,
     470735805,
-    983329831
+    983329831,
+    553210241
   ]
 }
