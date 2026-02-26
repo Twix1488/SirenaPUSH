@@ -91,7 +91,7 @@ def build_keyboard(selected: set[str]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
-async def send_pushover(token: str, user_key: str, message: str, title: str = "Telegram Bot", sound: str = "default") -> tuple[bool, str]:
+async def send_pushover(token: str, user_key: str, message: str, title: str = "Telegram Bot", sound: str = "siren") -> tuple[bool, str]:
     """Отправляет одно Pushover-уведомление. Возвращает (успех, детали)."""
     payload = {
         "token": token,
@@ -99,6 +99,9 @@ async def send_pushover(token: str, user_key: str, message: str, title: str = "T
         "message": message,
         "title": title,
         "sound": sound,
+        "priority": 2,      # Emergency — повторяет до подтверждения
+        "retry": 30,        # повтор каждые 30 сек
+        "expire": 10800,    # продолжать 3 часа
     }
     try:
         async with httpx.AsyncClient(timeout=10) as client:
