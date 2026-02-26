@@ -3,15 +3,28 @@
   "pushover_token": "REPLACE_ME_pushover_app_token",
   "recipients": [
     {
-      "name": "Получатель 1",
-      "user_key": "REPLACE_ME_user_key_1"
+      "name": "Andrii",
+      "user_key": "REPLACE_ME_andrii_pushover_user_key",
+      "_note": "⚠️ Pushover user_key для Andrii не предоставлен — заполни вручную"
     },
     {
-      "name": "Получатель 2",
-      "user_key": "REPLACE_ME_user_key_2"
+      "name": "Jack",
+      "user_key": "REPLACE_ME_jack_pushover_user_key",
+      "_note": "⚠️ Pushover user_key для Jack не предоставлен — заполни вручную"
+    },
+    {
+      "name": "Zhenya",
+      "user_key": "u4x4c23yzvuhjo8g8gnnitdpvbc3cn"
+    },
+    {
+      "name": "Sashko",
+      "user_key": "u8owzxsqf8b25f126acwzi4oe1zrja",
+      "_note": "⚠️ Telegram ID совпадает с Zhenya (983329831) — возможно опечатка, уточни"
     }
   ],
   "whitelist": [
-    0
+    690244709,
+    470735805,
+    983329831
   ]
 }
