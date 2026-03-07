@@ -381,9 +381,7 @@ def main() -> None:
     logger.info("Бот запущен. Ожидаю сообщений...")
     app.run_polling(
         drop_pending_updates=True,
-        connect_timeout=POLL_CONNECT_TIMEOUT,
-        read_timeout=POLL_READ_TIMEOUT,
-        pool_timeout=POLL_POOL_TIMEOUT,
+        poll_interval=1.0,
     )
 
 
