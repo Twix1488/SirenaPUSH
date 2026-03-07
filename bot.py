@@ -1,51 +1,103 @@
 """
-Telegram-бот для отправки Pushover-уведомлений выбранным получателям.
-Требует python-telegram-bot >= 20.0 (async).
+SirenaPUSH — Telegram-бот для отправки экстренных Pushover-уведомлений.
+
+Отправляет Emergency (priority=2) уведомления с сиреной выбранным получателям.
+Настройки: .env (секреты) + config.json (получатели, whitelist, параметры retry/expire).
 """
 
 import json
 import logging
-import httpx
+import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
+import os
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CommandHandler,
     CallbackQueryHandler,
-    MessageHandler,
     ContextTypes,
-    filters,
 )
+
+# ── Константы ────────────────────────────────────────────────────────────────
+
+PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
+EMERGENCY_MESSAGE = "СРОЧНО К ПК!"
+EMERGENCY_TITLE = "🚨 СРОЧНО"
+EMERGENCY_PRIORITY = 2
+EMERGENCY_SOUND = "siren"
+
+LOG_FILE = "bot.log"
+LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 МБ
+LOG_BACKUP_COUNT = 3
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+HTTP_TIMEOUT = 10  # секунд
+
+# Таймауты для polling (секунды)
+POLL_CONNECT_TIMEOUT = 30
+POLL_READ_TIMEOUT = 30
+POLL_POOL_TIMEOUT = 30
 
 # ── Логгинг ──────────────────────────────────────────────────────────────────
 
-logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    level=logging.INFO,
-)
 logger = logging.getLogger(__name__)
 
+
+def setup_logging() -> None:
+    """Настраивает логгирование: консоль + ротируемый файл."""
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+
+    formatter = logging.Formatter(LOG_FORMAT)
+
+    # Консольный вывод
+    console = logging.StreamHandler(sys.stderr)
+    console.setFormatter(formatter)
+    root.addHandler(console)
+
+    # Ротируемый файл
+    file_handler = RotatingFileHandler(
+        LOG_FILE,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+    root.addHandler(file_handler)
+
+
 # ── Загрузка конфига ─────────────────────────────────────────────────────────
+
+load_dotenv()
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
 
 with CONFIG_PATH.open(encoding="utf-8") as f:
     CONFIG = json.load(f)
 
-TELEGRAM_TOKEN: str = CONFIG["telegram_token"]
-PUSHOVER_TOKEN: str = CONFIG["pushover_token"]
-RECIPIENTS: list[dict] = CONFIG["recipients"]  # [{name, user_key}, ...]
+TELEGRAM_TOKEN: str = os.environ.get("TELEGRAM_TOKEN", "")
+PUSHOVER_TOKEN: str = os.environ.get("PUSHOVER_TOKEN", "")
+RECIPIENTS: list[dict] = CONFIG["recipients"]
 WHITELIST: set[int] = set(CONFIG.get("whitelist", []))
 
-PUSHOVER_URL = "https://api.pushover.net/1/messages.json"
+# Параметры retry/expire для Emergency-уведомлений (из конфига с дефолтами)
+PUSHOVER_RETRY: int = CONFIG.get("retry", 30)
+PUSHOVER_EXPIRE: int = CONFIG.get("expire", 10800)
 
 # ── Проверка конфига ─────────────────────────────────────────────────────────
 
 _warnings: list[str] = []
 
-if PUSHOVER_TOKEN.startswith("REPLACE_ME"):
-    _warnings.append("⚠️  pushover_token не заполнен в config.json")
+if not TELEGRAM_TOKEN:
+    _warnings.append("⚠️  TELEGRAM_TOKEN не задан в .env")
+
+if not PUSHOVER_TOKEN:
+    _warnings.append("⚠️  PUSHOVER_TOKEN не задан в .env")
 
 for r in RECIPIENTS:
     if r.get("user_key", "").startswith("REPLACE_ME"):
@@ -58,26 +110,29 @@ if _warnings:
     for w in _warnings:
         logger.warning(w)
 
-# ── Состояние сессии пользователя ────────────────────────────────────────────
-# context.user_data:
-#   "selected"   : set[str]  — имена выбранных получателей
-#   "waiting_msg": bool      — ожидаем текст сообщения от пользователя
 
 # ── Вспомогательные функции ──────────────────────────────────────────────────
 
 
 def is_allowed(user_id: int) -> bool:
-    """Проверяет, есть ли пользователь в whitelist."""
+    """Проверяет, разрешён ли доступ пользователю по его Telegram user_id."""
     return user_id in WHITELIST
 
 
 def build_keyboard(selected: set[str]) -> InlineKeyboardMarkup:
-    """Строит inline-клавиатуру с получателями и управляющими кнопками."""
+    """Строит inline-клавиатуру со списком получателей и управляющими кнопками.
+
+    Args:
+        selected: множество имён выбранных получателей.
+
+    Returns:
+        InlineKeyboardMarkup с кнопками toggle/all/send.
+    """
     buttons = []
     for r in RECIPIENTS:
         name = r["name"]
         label = f"✓ {name}" if name in selected else name
-        # user_key может быть невалиден — пометим кнопку
+        # Пометка для невалидных user_key
         marker = " ⚠️" if r.get("user_key", "").startswith("REPLACE_ME") else ""
         buttons.append(
             [InlineKeyboardButton(f"{label}{marker}", callback_data=f"toggle:{name}")]
@@ -91,21 +146,35 @@ def build_keyboard(selected: set[str]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
-async def send_pushover(token: str, user_key: str, message: str, title: str = "Telegram Bot", sound: str = "siren") -> tuple[bool, str]:
-    """Отправляет одно Pushover-уведомление. Возвращает (успех, детали)."""
+async def send_pushover(
+    client: httpx.AsyncClient,
+    user_key: str,
+    message: str,
+    title: str = EMERGENCY_TITLE,
+) -> tuple[bool, str]:
+    """Отправляет одно Pushover Emergency-уведомление.
+
+    Args:
+        client: переиспользуемый httpx-клиент.
+        user_key: Pushover user key получателя.
+        message: текст уведомления.
+        title: заголовок уведомления.
+
+    Returns:
+        Кортеж (успех, описание результата).
+    """
     payload = {
-        "token": token,
+        "token": PUSHOVER_TOKEN,
         "user": user_key,
         "message": message,
         "title": title,
-        "sound": sound,
-        "priority": 2,      # Emergency — повторяет до подтверждения
-        "retry": 30,        # повтор каждые 30 сек
-        "expire": 10800,    # продолжать 3 часа
+        "sound": EMERGENCY_SOUND,
+        "priority": EMERGENCY_PRIORITY,
+        "retry": PUSHOVER_RETRY,
+        "expire": PUSHOVER_EXPIRE,
     }
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(PUSHOVER_URL, data=payload)
+        resp = await client.post(PUSHOVER_URL, data=payload)
         if resp.status_code == 200:
             data = resp.json()
             if data.get("status") == 1:
@@ -116,11 +185,88 @@ async def send_pushover(token: str, user_key: str, message: str, title: str = "T
         return False, str(exc)
 
 
+async def send_to_selected_recipients(
+    selected: set[str],
+    client: httpx.AsyncClient,
+) -> str:
+    """Отправляет экстренное уведомление всем выбранным получателям.
+
+    Args:
+        selected: множество имён выбранных получателей.
+        client: переиспользуемый httpx-клиент.
+
+    Returns:
+        Текст с результатами отправки для каждого получателя.
+    """
+    recipients_map = {r["name"]: r for r in RECIPIENTS}
+    lines = ["📬 Результат отправки:"]
+
+    for name in sorted(selected):
+        r = recipients_map.get(name)
+        if r is None:
+            lines.append(f"• {name} — ❌ получатель не найден в конфиге")
+            continue
+
+        user_key = r.get("user_key", "")
+        if user_key.startswith("REPLACE_ME"):
+            lines.append(f"• {name} — ⚠️ user_key не заполнен, пропущено")
+            continue
+
+        if not PUSHOVER_TOKEN:
+            lines.append(f"• {name} — ⚠️ PUSHOVER_TOKEN не задан, пропущено")
+            continue
+
+        ok, detail = await send_pushover(
+            client=client,
+            user_key=user_key,
+            message=EMERGENCY_MESSAGE,
+            title=EMERGENCY_TITLE,
+        )
+        if ok:
+            lines.append(f"• {name} — ✅ доставлено")
+        else:
+            lines.append(f"• {name} — ❌ ошибка: {detail}")
+        logger.info("Pushover → %s: ok=%s detail=%s", name, ok, detail)
+
+    return "\n".join(lines)
+
+
 # ── Handlers ─────────────────────────────────────────────────────────────────
 
 
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Обработчик команды /start — приветственное сообщение.
+
+    Объясняет пользователю назначение бота и как им пользоваться.
+    """
+    text = (
+        "🚨 <b>SirenaPUSH</b> — бот экстренного оповещения.\n\n"
+        "Отправляет <b>Emergency</b>-уведомления через Pushover "
+        "с максимальным приоритетом и звуком сирены.\n\n"
+        "<b>Как использовать:</b>\n"
+        "1. Отправьте /push или /notify\n"
+        "2. Выберите получателей из списка\n"
+        "3. Нажмите «Отправить ✉️»\n\n"
+        "Уведомление будет повторяться каждые 30 сек до подтверждения получателем.\n\n"
+        "Доступные команды: /help"
+    )
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Обработчик команды /help — список доступных команд."""
+    text = (
+        "📋 <b>Доступные команды:</b>\n\n"
+        "/push — выбрать получателей и отправить уведомление\n"
+        "/notify — то же, что /push\n"
+        "/start — информация о боте\n"
+        "/help — список команд"
+    )
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
 async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/push или /notify — показываем клавиатуру выбора получателей."""
+    """Обработчик /push и /notify — показывает клавиатуру выбора получателей."""
     user_id = update.effective_user.id
 
     if not is_allowed(user_id):
@@ -132,7 +278,6 @@ async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     context.user_data["selected"] = set()
-    context.user_data["waiting_msg"] = False
 
     kb = build_keyboard(context.user_data["selected"])
     await update.message.reply_text(
@@ -142,7 +287,7 @@ async def cmd_push(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Обрабатывает нажатия кнопок inline-клавиатуры."""
+    """Обрабатывает нажатия inline-кнопок: toggle, all, send."""
     query = update.callback_query
     user_id = query.from_user.id
 
@@ -168,10 +313,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     elif data == "all":
         all_names = {r["name"] for r in RECIPIENTS}
         if selected == all_names:
-            # снять все
             context.user_data["selected"] = set()
         else:
-            # выбрать все
             context.user_data["selected"] = all_names
         kb = build_keyboard(context.user_data["selected"])
         await query.edit_message_reply_markup(reply_markup=kb)
@@ -184,114 +327,64 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
         await query.answer("🚨 Отправляю...", show_alert=False)
 
-        recipients_map = {r["name"]: r for r in RECIPIENTS}
-        lines = ["📬 Результат отправки:"]
-
-        for name in sorted(selected):
-            r = recipients_map.get(name)
-            if r is None:
-                lines.append(f"• {name} — ❌ получатель не найден в конфиге")
-                continue
-
-            user_key = r.get("user_key", "")
-            if user_key.startswith("REPLACE_ME"):
-                lines.append(f"• {name} — ⚠️ user_key не заполнен, пропущено")
-                continue
-
-            if PUSHOVER_TOKEN.startswith("REPLACE_ME"):
-                lines.append(f"• {name} — ⚠️ pushover_token не заполнен, пропущено")
-                continue
-
-            ok, detail = await send_pushover(
-                token=PUSHOVER_TOKEN,
-                user_key=user_key,
-                message="СРОЧНО К ПК!",
-                title="🚨 СРОЧНО",
-                sound="siren",
-            )
-            if ok:
-                lines.append(f"• {name} — ✅ доставлено")
-            else:
-                lines.append(f"• {name} — ❌ ошибка: {detail}")
-            logger.info("Pushover → %s: ok=%s detail=%s", name, ok, detail)
-
-        await query.message.reply_text("\n".join(lines))
+        # Используем общий httpx-клиент из bot_data
+        client: httpx.AsyncClient = context.bot_data["http_client"]
+        result_text = await send_to_selected_recipients(selected, client)
+        await query.message.reply_text(result_text)
 
 
-async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Получает текст сообщения и рассылает Pushover-уведомления."""
-    user_id = update.effective_user.id
+# ── Жизненный цикл приложения ───────────────────────────────────────────────
 
-    if not is_allowed(user_id):
-        return
 
-    if not context.user_data.get("waiting_msg"):
-        return
+async def post_init(application: Application) -> None:
+    """Инициализация при старте: создание httpx-клиента."""
+    application.bot_data["http_client"] = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
+    logger.info("HTTP-клиент создан")
 
-    context.user_data["waiting_msg"] = False
-    text = update.message.text.strip()
 
-    if not text:
-        await update.message.reply_text("❌ Пустое сообщение. Начните заново с /push.")
-        return
-
-    selected: set[str] = context.user_data.get("selected", set())
-    if not selected:
-        await update.message.reply_text("❌ Нет выбранных получателей. Начните заново с /push.")
-        return
-
-    recipients_map = {r["name"]: r for r in RECIPIENTS}
-    lines = ["📬 Результат отправки:"]
-
-    for name in sorted(selected):
-        r = recipients_map.get(name)
-        if r is None:
-            lines.append(f"• {name} — ❌ получатель не найден в конфиге")
-            continue
-
-        user_key = r.get("user_key", "")
-        if user_key.startswith("REPLACE_ME"):
-            lines.append(f"• {name} — ⚠️ user_key не заполнен в config.json, пропущено")
-            continue
-
-        if PUSHOVER_TOKEN.startswith("REPLACE_ME"):
-            lines.append(f"• {name} — ⚠️ pushover_token не заполнен в config.json, пропущено")
-            continue
-
-        ok, detail = await send_pushover(
-            token=PUSHOVER_TOKEN,
-            user_key=user_key,
-            message=text,
-            title="Telegram Bot",
-        )
-        if ok:
-            lines.append(f"• {name} — ✅ доставлено")
-        else:
-            lines.append(f"• {name} — ❌ ошибка: {detail}")
-        logger.info("Pushover → %s: ok=%s detail=%s", name, ok, detail)
-
-    await update.message.reply_text("\n".join(lines))
-
-    # Сброс состояния
-    context.user_data.clear()
+async def post_shutdown(application: Application) -> None:
+    """Очистка при завершении: закрытие httpx-клиента."""
+    client: httpx.AsyncClient = application.bot_data.get("http_client")
+    if client:
+        await client.aclose()
+        logger.info("HTTP-клиент закрыт")
 
 
 # ── Точка входа ──────────────────────────────────────────────────────────────
 
 
 def main() -> None:
+    """Запускает Telegram-бота с polling и graceful shutdown."""
+    setup_logging()
+
     if _warnings:
         print("\n".join(_warnings))
-        print("Исправьте config.json перед запуском (или бот будет пропускать неполных получателей).\n")
+        print("Исправьте конфигурацию перед запуском.\n")
 
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    if not TELEGRAM_TOKEN:
+        logger.error("TELEGRAM_TOKEN не задан в .env — бот не может запуститься.")
+        sys.exit(1)
 
+    app = (
+        Application.builder()
+        .token(TELEGRAM_TOKEN)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler(["push", "notify"], cmd_push))
     app.add_handler(CallbackQueryHandler(callback_handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
 
     logger.info("Бот запущен. Ожидаю сообщений...")
-    app.run_polling(drop_pending_updates=True)
+    app.run_polling(
+        drop_pending_updates=True,
+        connect_timeout=POLL_CONNECT_TIMEOUT,
+        read_timeout=POLL_READ_TIMEOUT,
+        pool_timeout=POLL_POOL_TIMEOUT,
+    )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,4 @@
 {
-  "telegram_token": "REPLACE_ME_telegram_bot_token",
-  "pushover_token": "REPLACE_ME_pushover_app_token",
   "recipients": [
     {
       "name": "Name1",
@@ -13,5 +11,7 @@
   ],
   "whitelist": [
     123456789
-  ]
+  ],
+  "retry": 30,
+  "expire": 10800
 }
